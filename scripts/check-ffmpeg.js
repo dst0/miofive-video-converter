@@ -22,8 +22,11 @@ function resolveAndValidateBinaries(options = {}) {
             throw new Error('Both MIOFIVE_FFMPEG_PATH and MIOFIVE_FFPROBE_PATH must be set when overriding media tools.');
         }
         for (const [name, binPath] of [['FFmpeg', customFfmpeg], ['FFprobe', customFfprobe]]) {
-            if (!fs.existsSync(binPath)) {
-                throw new Error(`${name} binary path does not exist: ${binPath}`);
+            if (!path.isAbsolute(binPath) || binPath.includes('\0')) {
+                throw new Error(`${name} binary path must be an absolute path.`);
+            }
+            if (!fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+                throw new Error(`${name} binary path is not an existing file: ${binPath}`);
             }
             fs.accessSync(binPath, fs.constants.X_OK);
         }
@@ -51,6 +54,9 @@ function resolveAndValidateBinaries(options = {}) {
 
 function verifyExecution(binaries) {
     for (const [index, binary] of binaries.entries()) {
+        if (typeof binary !== 'string' || !(path.isAbsolute(binary) || ['ffmpeg', 'ffprobe', 'ffmpeg.exe', 'ffprobe.exe'].includes(binary))) {
+            throw new Error(`${index === 0 ? 'FFmpeg' : 'FFprobe'} path must be absolute.`);
+        }
         const result = spawnSync(binary, ['-version'], {
             stdio: 'ignore',
             timeout: 15000,

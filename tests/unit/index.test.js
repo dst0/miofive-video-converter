@@ -591,9 +591,10 @@ test('client HTTP disconnect during export terminates transcode process, removes
         }
         assert.ok(ffmpegPid, 'mock FFmpeg did not start in time');
         assert.doesNotThrow(() => process.kill(ffmpegPid, 0), 'mock FFmpeg should be running');
-        await assert.rejects(fs.access(outputFile), {code: 'ENOENT'}, 'no public placeholder while encoding');
         assert.ok((await fs.readdir(directory)).some((name) => name.startsWith('.miofive-export-')));
         const sentinel = Buffer.from('unrelated file created while export runs');
+        // Exclusive create doubles as the check that no public placeholder exists while encoding
+        // (EEXIST would fail the test) without a separate check-then-use race.
         competingHandle = await fs.open(outputFile, 'wx+', 0o600);
         await competingHandle.writeFile(sentinel);
         const competingIdentity = await competingHandle.stat();
