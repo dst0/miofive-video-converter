@@ -9,8 +9,7 @@ test.describe('Scan Functionality Tests', () => {
 
   test.beforeEach(async ({ page }) => {
     // Create a temporary test directory with mock video files
-    testDir = path.join(os.tmpdir(), `test-videos-${Date.now()}`);
-    await fs.mkdir(testDir, { recursive: true });
+    testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'test-videos-'));
     
     // Create mock video files with proper naming convention
     // Format: {MMDDYY}_{HHMMSS}_{MMDDYY}_{HHMMSS}_{dddddd}{C}.MP4

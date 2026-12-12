@@ -14,6 +14,9 @@ const licenseDir = path.join(resourcesDir, 'licenses');
 const sourceBuiltDir = path.join(rootDir, 'vendor', 'ffmpeg', 'macos-arm64');
 
 function runInspection(command, args, description) {
+    if (typeof command !== 'string' || !path.isAbsolute(command)) {
+        throw new Error(`Unable to inspect ${description}`);
+    }
     const result = spawnSync(command, args, {encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024});
     if (result.error || result.status !== 0) {
         throw new Error(`Unable to inspect ${description}`);

@@ -25,9 +25,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - name: Install dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
@@ -40,9 +40,9 @@ jobs:
       - name: Test browser and API behavior
         run: npm run test:e2e
       - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=moderate
+        run: npm audit --omit=dev --audit-level=low
       - name: Audit all npm dependencies
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=low
 
   rust:
     name: Rust / check
@@ -60,4 +60,4 @@ jobs:
       - name: Install pinned RustSec scanner
         run: cargo install cargo-audit --locked --version 0.22.1
       - name: Audit Rust dependencies
-        run: cargo audit --file src-tauri/Cargo.lock
+        run: cargo audit --file src-tauri/Cargo.lock --deny yanked

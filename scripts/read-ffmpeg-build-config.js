@@ -35,21 +35,23 @@ function main() {
 
     if (key === 'buildJobs') {
         try {
-            const jobs = resolveBuildJobs();
-            process.stdout.write(String(jobs));
-            process.exit(0);
+            process.stdout.write(String(resolveBuildJobs()));
+            return;
         } catch (error) {
             console.error(error.message);
-            process.exit(1);
+            process.exitCode = 1;
+            return;
         }
     }
 
-    if (!allowedValues.has(key)) {
+    // Only keys from the fixed table above resolve to a value; anything else is rejected.
+    const value = typeof key === 'string' ? allowedValues.get(key) : undefined;
+    if (value === undefined) {
         console.error('Unknown FFmpeg build configuration key.');
-        process.exit(1);
+        process.exitCode = 1;
+        return;
     }
-
-    process.stdout.write(String(allowedValues.get(key)));
+    process.stdout.write(String(value));
 }
 
 if (require.main === module) {

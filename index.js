@@ -96,6 +96,51 @@ async function findRemovableDevices() {
     }
 }
 
+const DISK_NAME_PREFIX = '/dev/disk';
+
+// Linear-time equivalent of /\/dev\/(disk\d+)\s+\(([^)]+)\)/ for untrusted tool output.
+function parseDiskHeader(line) {
+    if (!line.includes(')')) return null;
+    let from = line.indexOf(DISK_NAME_PREFIX);
+    while (from !== -1) {
+        let cursor = from + DISK_NAME_PREFIX.length;
+        const digitsStart = cursor;
+        while (cursor < line.length && line.charCodeAt(cursor) >= 48 && line.charCodeAt(cursor) <= 57) cursor++;
+        const digitsEnd = cursor;
+        while (cursor < line.length && /\s/.test(line[cursor])) cursor++;
+        if (digitsEnd > digitsStart && cursor > digitsEnd && line[cursor] === '(') {
+            const close = line.indexOf(')', cursor + 1);
+            if (close > cursor + 1) {
+                return {
+                    name: `disk${line.slice(digitsStart, digitsEnd)}`,
+                    description: line.slice(cursor + 1, close),
+                };
+            }
+        }
+        from = line.indexOf(DISK_NAME_PREFIX, from + 1);
+    }
+    return null;
+}
+
+const SIZE_UNITS = new Set(['TB', 'GB', 'MB', 'KB']);
+
+// Linear-time equivalent of /^\s+\d+:\s+(.+?)\s+(\d+\.?\d*)\s+(TB|GB|MB|KB)\s+(\S+)/.
+function parsePartitionLine(line) {
+    const prefix = /^\s+\d+:\s+/.exec(line);
+    if (!prefix) return null;
+    const rest = line.slice(prefix[0].length);
+    const tokens = Array.from(rest.matchAll(/\S+/g), (match) => ({text: match[0], start: match.index, end: match.index + match[0].length}));
+    for (let index = 1; index + 2 < tokens.length; index++) {
+        if (/^\d+(?:\.\d+)?$/.test(tokens[index].text) && SIZE_UNITS.has(tokens[index + 1].text)) {
+            return {
+                typeAndName: rest.slice(tokens[0].start, tokens[index - 1].end),
+                node: tokens[index + 2].text,
+            };
+        }
+    }
+    return null;
+}
+
 /**
  * Parse diskutil list text output to find external/removable devices
  */
@@ -136,11 +181,11 @@ function parseDiskutilList(stdout, volumes) {
     
     for (const line of lines) {
         // Match disk header: /dev/disk4 (external, physical):
-        const diskMatch = line.match(/\/dev\/(disk\d+)\s+\(([^)]+)\)/);
+        const diskMatch = parseDiskHeader(line);
         if (diskMatch) {
             addCurrentDisk();
-            const diskNode = `/dev/${diskMatch[1]}`;
-            const description = diskMatch[2];
+            const diskNode = `/dev/${diskMatch.name}`;
+            const description = diskMatch.description;
             currentDisk = {
                 diskNode,
                 isExternal: description.includes('external'),
@@ -153,7 +198,7 @@ function parseDiskutilList(stdout, volumes) {
         // Match GUID_partition_scheme line for size:
         //   0:      GUID_partition_scheme                        *123.9 GB   disk4
         if (currentDisk && line.includes('GUID_partition_scheme')) {
-            const sizeMatch = line.match(/\*[\s]*(\d+\.?\d*)\s+(TB|GB|MB|KB)/);
+            const sizeMatch = line.match(/\*\s*(\d+(?:\.\d+)?)\s+(TB|GB|MB|KB)/);
             if (sizeMatch) {
                 const value = parseFloat(sizeMatch[1]);
                 const unit = sizeMatch[2];
@@ -164,10 +209,10 @@ function parseDiskutilList(stdout, volumes) {
         
         // Match partition lines - capture the identifier at end and everything before size as type+name
         //   2:       Microsoft Basic Data XBOX ONE X              123.7 GB   disk4s2
-        const partMatch = line.match(/^\s+\d+:\s+(.+?)\s+(\d+\.?\d*)\s+(TB|GB|MB|KB)\s+(\S+)/);
+        const partMatch = parsePartitionLine(line);
         if (currentDisk && partMatch) {
-            const typeAndName = partMatch[1].trim();
-            const partitionNode = partMatch[4];
+            const typeAndName = partMatch.typeAndName;
+            const partitionNode = partMatch.node;
             
             // Extract just the name portion (last word or words after known type keywords)
             // Known type prefixes to strip:
@@ -265,9 +310,29 @@ function installShutdownHandlers() {
     process.once('SIGTERM', shutdown);
 }
 
+// Only absolute executables or the fixed tool names the app itself requests may be spawned.
+// Spawning never uses a shell; this keeps a malformed override from selecting a cwd-relative binary.
+const ALLOWED_BARE_COMMANDS = new Set(['ffmpeg', 'ffprobe', 'wmic', 'ffmpeg.exe', 'ffprobe.exe']);
+
+function assertSafeCommand(command) {
+    if (
+        typeof command !== 'string' ||
+        command.includes('\0') ||
+        !(path.isAbsolute(command) || ALLOWED_BARE_COMMANDS.has(command))
+    ) {
+        throw new Error('Refusing to run an unexpected command');
+    }
+}
+
 function runProcess(command, args, { cwd, env, captureStderr = false, signal } = {}) {
     signal = operationSignal(signal);
     return new Promise((resolve, reject) => {
+        try {
+            assertSafeCommand(command);
+        } catch (error) {
+            reject(error);
+            return;
+        }
         if (signal?.aborted) {
             reject(signal.reason || new Error(`${path.basename(command)} was aborted`));
             return;
@@ -342,6 +407,12 @@ function runProcess(command, args, { cwd, env, captureStderr = false, signal } =
 function runCapture(command, args, { cwd, env, timeout = 15000, signal } = {}) {
     signal = operationSignal(signal);
     return new Promise((resolve, reject) => {
+        try {
+            assertSafeCommand(command);
+        } catch (error) {
+            reject(error);
+            return;
+        }
         if (signal?.aborted) {
             return reject(signal.reason || new Error(`${path.basename(command)} was aborted`));
         }
@@ -444,17 +515,17 @@ function resolveExecutable(name, {env = process.env, resourcesDir = RESOURCE_DIR
     const envName = `MIOFIVE_${name.toUpperCase()}_PATH`;
     if (Object.hasOwn(env, envName)) {
         const envPath = env[envName];
-        if (typeof envPath !== 'string' || !envPath.trim() || !executableExists(envPath)) {
+        if (typeof envPath !== 'string' || !path.isAbsolute(envPath) || envPath.includes('\0') || !executableExists(envPath)) {
             throw new Error(`${envName} must point to an executable file`);
         }
         return envPath;
     }
 
     const candidates = [
-        bundled ? path.join(resourcesDir, 'bin', executableName(name)) : undefined,
+        bundled ? path.resolve(resourcesDir, 'bin', executableName(name)) : undefined,
         platform === 'darwin' ? `/opt/homebrew/bin/${name}` : undefined,
         platform === 'darwin' ? `/usr/local/bin/${name}` : undefined,
-        ...(env.PATH || '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, executableName(name))),
+        ...(env.PATH || '').split(path.delimiter).filter((directory) => directory && path.isAbsolute(directory)).map((directory) => path.join(directory, executableName(name))),
         name,
     ].filter(Boolean);
 
@@ -847,9 +918,18 @@ async function realPathInside(parentPath, childPath) {
     return isPathInside(realParent, realChild);
 }
 
+const DEMO_ACCESS_DENIED = 'Access denied in demo mode. Only test-data is accessible.';
+
+// Call before touching the filesystem so a denied answer never depends on whether the
+// requested path exists. The symlink-aware check then confirms the resolved location.
 async function requireDemoPath(targetPath) {
-    if (DEMO_MODE && !(await realPathInside(TEST_DATA_DIR, targetPath))) {
-        throw new Error('Access denied in demo mode. Only test-data is accessible.');
+    if (!DEMO_MODE) return;
+    const resolvedPath = path.resolve(targetPath);
+    if (!isPathInside(TEST_DATA_DIR, resolvedPath) && !isPathInside(await fs.realpath(TEST_DATA_DIR), resolvedPath)) {
+        throw new Error(DEMO_ACCESS_DENIED);
+    }
+    if (!(await realPathInside(TEST_DATA_DIR, resolvedPath))) {
+        throw new Error(DEMO_ACCESS_DENIED);
     }
 }
 
@@ -1247,8 +1327,8 @@ app.post('/api/validate-path', async (req, res) => {
     
     try {
         const normalizedPath = path.resolve(targetPath);
-        const stats = await fs.stat(normalizedPath);
         await requireDemoPath(normalizedPath);
+        const stats = await fs.stat(normalizedPath);
         return res.json({valid: stats.isDirectory(), path: normalizedPath});
     } catch {
         return res.json({valid: false});
@@ -1302,7 +1382,6 @@ app.post('/list-directories', async (req, res) => {
         const normalizedPath = path.resolve(dirPath);
         
         try {
-            await fs.access(normalizedPath);
             await requireDemoPath(normalizedPath);
             const stat = await fs.stat(normalizedPath);
             
@@ -1494,10 +1573,9 @@ app.post('/scan', async (req, res) => {
     try {
         lifetime.signal.throwIfAborted();
         const normalizedPath = path.resolve(folderPath);
-        await fs.access(normalizedPath);
+        await requireDemoPath(normalizedPath);
         const stat = await fs.stat(normalizedPath);
         if (!stat.isDirectory()) throw new Error('Path is not a directory');
-        await requireDemoPath(normalizedPath);
 
         const startTs = startTime ? Date.parse(startTime) : null;
         const endTs = endTime ? Date.parse(endTime) : null;
@@ -1686,13 +1764,12 @@ app.get('/video', async (req, res) => {
         }
         
         // Verify the file exists and is accessible
-        await fs.access(normalizedPath);
+        await requireDemoPath(normalizedPath);
         const stat = await fs.stat(normalizedPath);
         
         if (!stat.isFile()) {
             return res.status(400).json({error: 'Path is not a file'});
         }
-        await requireDemoPath(normalizedPath);
         
         const fileSize = stat.size;
         const parsedRange = parseByteRange(req.headers.range, fileSize);

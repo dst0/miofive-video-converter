@@ -145,8 +145,7 @@ test.describe('API Endpoint Tests', () => {
 
   test('POST /scan with valid folder should return files', async ({ request }) => {
     // Create a temporary test directory with mock video files
-    const testDir = path.join(os.tmpdir(), `test-api-${Date.now()}`);
-    await fs.mkdir(testDir, { recursive: true });
+    const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'test-api-'));
     
     try {
       // Create mock video files
